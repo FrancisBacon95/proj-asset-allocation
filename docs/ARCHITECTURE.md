@@ -27,9 +27,9 @@ main.py
   │    │    └─ buy 루프  → calc_price × filled_quantity 만 잔여 차감 (ARCH-008)
   │    └─ IRP 계좌 (postfix='29'): 주문 실행 없이 action plan 반환
   │
-  ├─ [결과 발송] SlackClient — 전·후 분모 분리, 후 비중은 filled_quantity 기준 (ARCH-006)
   ├─ [이력 적재] BigQueryClient.append_trade_log(result, run_id=run_id)  ← 일반 계좌
   ├─ BigQueryClient.append_run_marker(run_id, status='completed')        ← 주문 완료 sentinel
+  ├─ [결과 발송] SlackClient — 이력 저장 후 요약 포맷팅·알림 수행
   └─ [플랜 기록] GoogleSheetsClient.overwrite_dataframe()                  ← IRP 계좌
 ```
 
@@ -46,7 +46,7 @@ KIS HTTP 호출은 모두 timeout이 적용된 단일 헬퍼(`_request`/`_parse_
 `PortfolioPlanner`와 `OrderExecutor`를 조합하는 파사드. `ExecutionPolicy` (또는 `DEFAULT_EXECUTION_POLICY`)를 주입받아 두 모듈에 같은 정책을 전달한다. IRP 계좌는 executor를 호출하지 않고 plan만 반환.
 
 ### `src/planner.py` — `PortfolioPlanner`
-현재 잔고와 목표 비중을 비교해 리밸런싱 계획을 수립한다. 순수 계산만 수행하며 외부 부작용(주문, 알림)이 없다. `policy.buffer_cash`로 현금 버퍼를 적용한다.
+현재 잔고와 목표 비중을 비교해 리밸런싱 계획을 수립한다. `get_rebalancing_plan()`은 API 스냅샷을 조회하고 `build_plan(allocation, full_balance)`에 계산을 위임한다. `build_plan()`은 외부 호출 없이 독립 실행할 수 있다. 입력 목표 비중은 복사·정규화하고 빈 코드, 중복, 비유한 비중 등을 검증한다. `policy.buffer_cash`로 현금 버퍼를 적용한다.
 
 ### `src/executor.py` — `OrderExecutor`
 계획 DataFrame을 받아 일반 계좌의 실제 주문을 실행한다. **매도 → 정책 기반 대기 → 매수** 순서를 강제한다.

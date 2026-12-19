@@ -49,8 +49,6 @@ def main() -> None:
     bq_client = None if args.test else BigQueryClient()
 
     allocation_info = gs_client.get_df_from_google_sheets(f'{args.account_type}_allocation')
-    allocation_info['ticker'] = allocation_info['ticker'].astype(str)
-    allocation_info['weight'] = allocation_info['weight'].astype(float)
 
     allocator = StaticAllocator(account_type=args.account_type, allocation_info=allocation_info, is_test=args.test)
     is_irp = allocator.planner.kis_client.is_irp()
@@ -103,6 +101,11 @@ def main() -> None:
             )
             slack_notify(f'[{args.account_type}] IRP 리밸런싱 플랜 생성', summary)
         else:
+            if bq_client is not None:
+                bq_client.append_trade_log(result, account_type=args.account_type, run_id=run_id)
+                # 완료 sentinel — 감사 흔적용 (started/completed 페어로 run 추적 가능)
+                bq_client.append_run_marker(run_id, args.account_type, status='completed')
+
             trade_log_url = gs_client.get_worksheet_url(f'{args.account_type}_trade_log')
             summary = format_rebalancing_summary(
                 result_df=result,
@@ -112,11 +115,6 @@ def main() -> None:
                 trade_log_url=trade_log_url,
             )
             slack_notify(f'[{args.account_type}] 리밸런싱 완료', summary)
-
-            if bq_client is not None:
-                bq_client.append_trade_log(result, account_type=args.account_type, run_id=run_id)
-                # 완료 sentinel — 감사 흔적용 (started/completed 페어로 run 추적 가능)
-                bq_client.append_run_marker(run_id, args.account_type, status='completed')
 
 
 if __name__ == '__main__':

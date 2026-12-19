@@ -11,6 +11,7 @@
 - `current_pct`는 buffer 미차감 총자산 기준으로 계산 (Slack 후 비중 분모와 일치
   하도록 보존, ARCH-006).
 """
+import math
 from typing import Optional
 
 import pandas as pd
@@ -37,10 +38,24 @@ class PortfolioPlanner:
         policy: Optional[ExecutionPolicy] = None,
     ) -> None:
         self.kis_client = kis_client
-        self.allocation_info = allocation_info
+        self.allocation_info = self.normalize_allocation(allocation_info)
         self.account_type = account_type
         self.policy = policy or DEFAULT_EXECUTION_POLICY
-        self._validate_allocation(allocation_info)
+
+    @classmethod
+    def normalize_allocation(cls, df: pd.DataFrame) -> pd.DataFrame:
+        """입력 경계에서 타입을 정규화하고 원본과 독립된 목표 비중을 반환한다."""
+        missing = {'ticker', 'weight'} - set(df.columns)
+        if missing:
+            raise ValueError(f"allocation_info 필수 컬럼 누락: {sorted(missing)}")
+        result = df.copy()
+        result['ticker'] = result['ticker'].astype('string').str.strip()
+        try:
+            result['weight'] = pd.to_numeric(result['weight'], errors='raise')
+        except (TypeError, ValueError) as exc:
+            raise ValueError("weight는 숫자여야 합니다.") from exc
+        cls._validate_allocation(result)
+        return result
 
     @staticmethod
     def _validate_allocation(df: pd.DataFrame) -> None:
@@ -51,8 +66,8 @@ class PortfolioPlanner:
         if df['ticker'].duplicated().any():
             dupes = df.loc[df['ticker'].duplicated(keep=False), 'ticker'].tolist()
             raise ValueError(f"ticker 중복이 있습니다: {dupes}")
-        if df['weight'].isnull().any():
-            raise ValueError("weight에 빈 값(NaN)이 있습니다.")
+        if df['weight'].isna().any() or not df['weight'].map(math.isfinite).all():
+            raise ValueError("weight는 유한한 숫자여야 합니다.")
         if (df['weight'] < 0).any():
             raise ValueError("weight에 음수 값이 있습니다.")
         weight_sum = df['weight'].sum()
@@ -68,6 +83,8 @@ class PortfolioPlanner:
         """
         buffer_cash = self.policy.buffer_cash
         total_balance_value = balance['current_value'].sum()
+        if not math.isfinite(total_balance_value):
+            raise ValueError("총 평가금액은 유한한 숫자여야 합니다.")
         if total_balance_value <= buffer_cash:
             raise ValueError(
                 f"총 평가금액({total_balance_value:,.0f}원)이 버퍼({buffer_cash:,}원) 이하입니다. 리밸런싱 중단."
@@ -78,9 +95,11 @@ class PortfolioPlanner:
         result = pd.merge(left=allocation, right=balance, on=['ticker'], how='left')
         result[['current_quantity', 'current_value']] = result[['current_quantity', 'current_value']].fillna(0)
 
-        invalid_prices = result[~(result['current_price'] > 0)]
+        invalid_prices = result[
+            ~result['current_price'].map(lambda value: pd.notna(value) and math.isfinite(value) and value > 0)
+        ]
         if not invalid_prices.empty:
-            raise ValueError(f"유효하지 않은 가격(0 또는 NaN)이 있는 종목: {invalid_prices['ticker'].tolist()}")
+            raise ValueError(f"유효하지 않은 가격(0 이하 또는 비유한 값)이 있는 종목: {invalid_prices['ticker'].tolist()}")
 
         # 리밸런싱 후 최소 예수금 버퍼 확보를 위해 정책의 buffer_cash를 차감한 금액을 기준으로 목표 금액을 계산한다.
         result['target_value'] = result['weight'] * int(total_balance_value - buffer_cash)
@@ -104,6 +123,11 @@ class PortfolioPlanner:
 
         full_balance = self.kis_client.fetch_domestic_total_balance()
 
+        return self.build_plan(allocation_info, full_balance)
+
+    def build_plan(self, allocation: pd.DataFrame, full_balance: pd.DataFrame) -> pd.DataFrame:
+        """현재가가 포함된 목표 비중과 잔고 스냅샷으로 외부 호출 없이 계산한다."""
+        allocation_info = self.normalize_allocation(allocation)
         # stock_nm, current_price는 allocation_info 기준을 사용하므로 잔고에서 제거
         balance_info = full_balance.drop(columns=['stock_nm', 'current_price'])
 

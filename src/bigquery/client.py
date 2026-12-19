@@ -61,23 +61,7 @@ class BigQueryClient:
             tmp['run_id'] = run_id
         tmp['row_type'] = 'trade'
 
-        job_config = bigquery.LoadJobConfig(
-            write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
-            # ARCH-004: 새 컬럼(requested_quantity, filled_quantity 등)이 자동 추가되도록 허용.
-            # ARCH-003: row_type, run_id, run_status도 첫 적재 시 자동 컬럼 생성.
-            schema_update_options=[bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION],
-            schema=[
-                bigquery.SchemaField('update_dt', 'TIMESTAMP'),
-                bigquery.SchemaField('reg_date', 'DATE'),
-            ],
-            time_partitioning=bigquery.TimePartitioning(
-                type_=bigquery.TimePartitioningType.DAY,
-                field='reg_date',
-            ),
-        )
-
-        job = self.client.load_table_from_dataframe(tmp, self._table_ref, job_config=job_config)
-        job.result()
+        self._append_dataframe(tmp)
         logger.info('trade_log append 완료: %d rows → %s', len(tmp), self._table_ref)
 
     def append_run_marker(self, run_id: str, account_type: str, status: str) -> None:
@@ -100,8 +84,15 @@ class BigQueryClient:
             'update_dt': now_kst,
             'reg_date': now_kst.date(),
         }])
+        self._append_dataframe(df)
+        logger.info('run_marker append: run_id=%s, status=%s, account_type=%s', run_id, status, account_type)
+
+    def _append_dataframe(self, df: pd.DataFrame) -> None:
+        """거래/실행 마커에 동일한 append·스키마 확장·파티션 정책을 적용한다."""
         job_config = bigquery.LoadJobConfig(
             write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
+            # ARCH-004: 새 컬럼(requested_quantity, filled_quantity 등)이 자동 추가되도록 허용.
+            # ARCH-003: row_type, run_id, run_status도 첫 적재 시 자동 컬럼 생성.
             schema_update_options=[bigquery.SchemaUpdateOption.ALLOW_FIELD_ADDITION],
             schema=[
                 bigquery.SchemaField('update_dt', 'TIMESTAMP'),
@@ -112,9 +103,9 @@ class BigQueryClient:
                 field='reg_date',
             ),
         )
+
         job = self.client.load_table_from_dataframe(df, self._table_ref, job_config=job_config)
         job.result()
-        logger.info('run_marker append: run_id=%s, status=%s, account_type=%s', run_id, status, account_type)
 
     def is_already_executed(self, account_type: str, target_date, within_days: int = 7) -> bool:
         """trade_log 테이블에서 account_type 기준으로 within_days 이내 실행 여부를 조회.
