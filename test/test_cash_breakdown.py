@@ -184,8 +184,8 @@ def test_irp_helpers_return_pension_endpoints():
     assert client._balance_url() == 'uapi/domestic-stock/v1/trading/pension/inquire-balance'
     assert client._orderable_url() == 'uapi/domestic-stock/v1/trading/pension/inquire-psbl-order'
     # 주문 TR_ID는 현재 ISA·IRP 동일 추정
-    assert client._order_tr_id('buy') == 'TTTC0802U'
-    assert client._order_tr_id('sell') == 'TTTC0801U'
+    assert client._order_tr_id('buy') == 'TTTC0012U'
+    assert client._order_tr_id('sell') == 'TTTC0011U'
     print('✅ IRP(postfix=29): 헬퍼들이 pension TR_ID·URL 반환')
 
 
@@ -211,8 +211,8 @@ def test_isa_helpers_return_general_endpoints():
     assert client._orderable_tr_id() == 'TTTC8908R'
     assert client._balance_url() == 'uapi/domestic-stock/v1/trading/inquire-balance'
     assert client._orderable_url() == 'uapi/domestic-stock/v1/trading/inquire-psbl-order'
-    assert client._order_tr_id('buy') == 'TTTC0802U'
-    assert client._order_tr_id('sell') == 'TTTC0801U'
+    assert client._order_tr_id('buy') == 'TTTC0012U'
+    assert client._order_tr_id('sell') == 'TTTC0011U'
 
     # 비정상 transaction_type → ValueError
     try:
@@ -461,8 +461,7 @@ def test_create_domestic_order_irp_includes_acca_dvsn_cd():
     pension = _make_client_skipping_init(acc_no_postfix='29')
     mock_resp = _make_mock_response({'rt_cd': '0', 'msg1': 'OK'})
 
-    with patch.object(type(pension), 'issue_hashkey', return_value='HASHKEY'), \
-         patch.object(type(pension), '_post', return_value=mock_resp) as mock_post:
+    with patch.object(type(pension), '_post', return_value=mock_resp) as mock_post:
         pension.create_domestic_order(
             transaction_type='buy', ticker='005930',
             ord_qty=1, ord_dvsn='01',
@@ -472,17 +471,17 @@ def test_create_domestic_order_irp_includes_acca_dvsn_cd():
     path, tr_id, data = args[0], args[1], args[2]
 
     assert path == 'uapi/domestic-stock/v1/trading/order-cash'
-    assert tr_id == 'TTTC0802U', 'IRP 매수도 ISA와 동일 TR_ID 추정'
+    assert tr_id == 'TTTC0012U', 'IRP 매수도 ISA와 동일 TR_ID 추정'
     assert data['ACCA_DVSN_CD'] == '00', 'IRP 주문 data 필수'
     assert data['ACNT_PRDT_CD'] == '29', 'IRP postfix 그대로'
     assert data['ORD_UNPR'] == '0', '시장가(ord_dvsn=01)는 ORD_UNPR=0 문자열'
     assert kwargs['custtype'] == 'P'
-    assert kwargs['hashkey'] == 'HASHKEY'
+    assert 'hashkey' not in kwargs
+    assert data['EXCG_ID_DVSN_CD'] == 'KRX'
 
     # ISA 매도 케이스
     isa = _make_client_skipping_init(acc_no_postfix='01')
-    with patch.object(type(isa), 'issue_hashkey', return_value='HASHKEY'), \
-         patch.object(type(isa), '_post', return_value=mock_resp) as mock_post_isa:
+    with patch.object(type(isa), '_post', return_value=mock_resp) as mock_post_isa:
         isa.create_domestic_order(
             transaction_type='sell', ticker='005930',
             ord_qty=1, ord_dvsn='01',
@@ -490,14 +489,13 @@ def test_create_domestic_order_irp_includes_acca_dvsn_cd():
 
     isa_args = mock_post_isa.call_args[0]
     isa_tr_id, isa_data = isa_args[1], isa_args[2]
-    assert isa_tr_id == 'TTTC0801U'
+    assert isa_tr_id == 'TTTC0011U'
     assert 'ACCA_DVSN_CD' not in isa_data, 'ISA 주문 data에는 ACCA_DVSN_CD 부재'
     assert isa_data['ACNT_PRDT_CD'] == '01'
 
     # 연금저축(PPA, postfix='22') 매수 — ISA와 동일 (ACCA_DVSN_CD 부재)
     ppa = _make_client_skipping_init(acc_no_postfix='22')
-    with patch.object(type(ppa), 'issue_hashkey', return_value='HASHKEY'), \
-         patch.object(type(ppa), '_post', return_value=mock_resp) as mock_post_ppa:
+    with patch.object(type(ppa), '_post', return_value=mock_resp) as mock_post_ppa:
         ppa.create_domestic_order(
             transaction_type='buy', ticker='005930',
             ord_qty=1, ord_dvsn='01',

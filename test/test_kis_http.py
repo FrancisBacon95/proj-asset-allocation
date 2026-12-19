@@ -10,6 +10,7 @@
 실행: `uv run python -m test.test_kis_http`
 """
 import sys
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -225,15 +226,52 @@ def test_create_order_returns_dict_on_failure():
     """
     c = _make_client()
     failure_payload = {'rt_cd': '1', 'msg1': '주문 거부됨'}
-    with patch.object(c, 'issue_hashkey', return_value='HASH'):
-        with patch('src.kis.client.requests.post', return_value=_ok_response(failure_payload)):
-            result = c.create_domestic_order(
-                transaction_type='buy', ticker='005930',
-                ord_qty=1, ord_dvsn='01',
-            )
+    with patch('src.kis.client.requests.post', return_value=_ok_response(failure_payload)):
+        result = c.create_domestic_order(
+            transaction_type='buy', ticker='005930',
+            ord_qty=1, ord_dvsn='01',
+        )
     assert result['rt_cd'] == '1'
     assert result['msg1'] == '주문 거부됨'
     print('✅ 4-1 create_domestic_order: rt_cd=1여도 raise 안 함 (executor 호환)')
+
+
+def test_cash_orders_follow_current_official_request_contract():
+    """실전/모의 매수·매도는 인증된 주문 POST 한 번만 전송한다."""
+    for mock, transaction, tr_id in (
+        (False, 'buy', 'TTTC0012U'), (False, 'sell', 'TTTC0011U'),
+        (True, 'buy', 'VTTC0012U'), (True, 'sell', 'VTTC0011U'),
+    ):
+        c = _make_client()
+        c.mock = mock
+        c.set_base_url(mock)
+        payload = {'rt_cd': '0', 'msg1': '주문 접수', 'output': {'ODNO': '123'}}
+        with patch('src.kis.client.requests.post', return_value=_ok_response(payload)) as post:
+            result = c.create_domestic_order(transaction, '005930', 2, '01')
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        assert args[0] == f'{c.base_url}/uapi/domestic-stock/v1/trading/order-cash'
+        headers = kwargs['headers']
+        assert headers['authorization'] == 'Bearer dummy'
+        assert headers['appKey'] == 'KEY'
+        assert headers['appSecret'] == 'SECRET'
+        assert headers['custtype'] == 'P'
+        assert headers['tr_id'] == tr_id
+        assert 'hashkey' not in headers
+        assert kwargs.get('verify', True) is True
+        assert kwargs['timeout'] == DEFAULT_REQUEST_TIMEOUT
+        assert json.loads(kwargs['data']) == {
+            'CANO': '00000000', 'ACNT_PRDT_CD': '01', 'PDNO': '005930',
+            'ORD_DVSN': '01', 'ORD_QTY': '2', 'ORD_UNPR': '0',
+            'EXCG_ID_DVSN_CD': 'KRX',
+            'SLL_TYPE': '01' if transaction == 'sell' else '', 'CNDT_PRIC': '',
+        }
+        assert result == payload
+
+    c = _make_client()
+    with patch('src.kis.client.requests.post', return_value=_ok_response({'rt_cd': '0'})) as post:
+        c.create_domestic_order('buy', '005930', 1, '00', price=70000)
+    assert json.loads(post.call_args.kwargs['data'])['ORD_UNPR'] == '70000'
 
 
 def test_http_errors_preserve_kis_diagnostics():
@@ -244,7 +282,6 @@ def test_http_errors_preserve_kis_diagnostics():
     calls = [
         ('get', lambda: c._get('uapi/x', 'TR_ID', {})),
         ('post', lambda: c._post('uapi/x', 'TR_ID', {})),
-        ('post', lambda: c.issue_hashkey({})),
         ('post', c.issue_access_token),
     ]
     for method, call in calls:
@@ -287,6 +324,7 @@ def test_http_error_handles_invalid_body_and_redacts_secrets():
 # Runner                                                                       #
 # ---------------------------------------------------------------------------- #
 if __name__ == '__main__':
+    test_cash_orders_follow_current_official_request_contract()
     test_http_errors_preserve_kis_diagnostics()
     test_http_error_handles_invalid_body_and_redacts_secrets()
     test_get_passes_default_timeout()

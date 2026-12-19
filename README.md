@@ -113,6 +113,8 @@ uv run python main.py --account_type ISA
 
 ### 실행 조건
 
+국내주식 현금 주문은 [한투 공식 order_cash 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/order_cash/order_cash.py)에 맞춰 OAuth Bearer 토큰과 앱키/시크릿으로 인증합니다. 폐기된 `/uapi/hashkey`는 호출하지 않습니다(`EGW00318`). KRX 주문에는 `EXCG_ID_DVSN_CD=KRX`와 실전 매수/매도 TR_ID `TTTC0012U`/`TTTC0011U`를 사용합니다. `--test`는 주문 API를 호출하지 않으므로 실제 주문 접수 성공을 검증하지는 않습니다.
+
 아래 세 조건 중 하나를 만족해야 리밸런싱이 실행됩니다.
 
 1. `--test` 플래그

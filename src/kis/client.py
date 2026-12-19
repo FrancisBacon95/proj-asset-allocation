@@ -253,42 +253,6 @@ class KISClient():
             data = json.load(f)
         self.access_token = f'Bearer {data["access_token"]}'
 
-    def issue_hashkey(self, data: dict) -> str:
-        """POST 요청 위변조 방지를 위한 해시키를 발급받는다.
-
-        주문 API 호출 시 request body를 해시키로 서명해야 한다.
-        이 엔드포인트는 authorization 헤더 없이 appKey/appSecret만으로 호출한다.
-        """
-        path = "uapi/hashkey"
-        url = f"{self.base_url}/{path}"
-        headers = {
-            "content-type": "application/json",
-            "appKey": self.auth_config.app_key,
-            "appSecret": self.auth_config.app_secret,
-            "User-Agent": "Mozilla/5.0"
-        }
-        try:
-            resp = requests.post(
-                url, headers=headers, data=json.dumps(data),
-                timeout=DEFAULT_REQUEST_TIMEOUT,
-            )
-        except requests.RequestException as e:
-            raise KISAPIError(
-                f"KIS 해시키 발급 요청 실패: {type(e).__name__}", path=path,
-            ) from e
-        try:
-            resp.raise_for_status()
-        except requests.HTTPError as e:
-            raise self._http_error(
-                resp, "KIS 해시키 발급 HTTP 비정상 응답", path=path,
-            ) from e
-        payload = self._parse_json(resp, path=path)
-        if 'HASH' not in payload:
-            raise KISAPIError(
-                "KIS 해시키 응답에 HASH 부재", path=path, status_code=resp.status_code,
-            )
-        return payload["HASH"]
-
     def _headers(self, tr_id: str, **extra) -> dict:
         """공통 요청 헤더를 생성한다. 추가 헤더는 **extra로 전달한다."""
         return {
@@ -407,7 +371,7 @@ class KISClient():
     def _check_rt_cd(payload: dict, *, path: str, tr_id: Optional[str] = None) -> None:
         """KIS 응답 rt_cd '0' 검증. 비정상이면 KISAPIError.
 
-        rt_cd가 부재하는 응답(oauth2/tokenP, hashkey 등)에는 호출하지 않는다.
+        rt_cd가 부재하는 응답(oauth2/tokenP 등)에는 호출하지 않는다.
         """
         rt_cd = payload.get('rt_cd')
         if rt_cd != '0':
@@ -501,16 +465,11 @@ class KISClient():
         return 'uapi/domestic-stock/v1/trading/inquire-psbl-order'
 
     def _order_tr_id(self, transaction_type: str) -> str:
-        """매수/매도 주문 TR_ID. ISA·연금저축·IRP 동일하게 추정 (공식 doc 없음).
-
-        KIS 공식 API 목록(`kis_api_docs/md/한투_API_목록.md`)에 IRP 전용 주문 API가
-        부재. 일반 주식주문(현금) 엔드포인트로 호환되는 것으로 추정. 만약 미래에
-        IRP 전용 TR_ID가 발견되면 본 헬퍼에서 분기.
-        """
+        """공식 order_cash 예제의 실전/모의 매수·매도 TR_ID. IRP 자동 주문은 상위에서 차단."""
         if transaction_type == 'buy':
-            return 'TTTC0802U'
+            return 'VTTC0012U' if self.mock else 'TTTC0012U'
         elif transaction_type == 'sell':
-            return 'TTTC0801U'
+            return 'VTTC0011U' if self.mock else 'TTTC0011U'
         raise ValueError(f"transaction_type must be 'buy' or 'sell', got: {transaction_type!r}")
 
     # ------------------------------------------------------------------ #
@@ -919,9 +878,9 @@ class KISClient():
     def create_domestic_order(self, transaction_type: str, ticker: str, ord_qty: int, ord_dvsn: str, price: int = -1) -> dict:
         """국내주식 현금 주문(매수/매도)을 실행한다.
 
-        TR_ID는 `_order_tr_id` 헬퍼로 결정 — 현재 ISA·PPA·IRP 모두 동일 추정
-        (TTTC0802U 매수 / TTTC0801U 매도). KIS 공식 API 목록에 퇴직연금 전용 주문 API
-        부재. 미래에 PPA 전용 TR_ID가 발견되면 헬퍼만 수정.
+        TR_ID는 공식 order_cash 예제에 맞춰 `_order_tr_id`에서 결정한다.
+        KRX 현금 주문에 OAuth 토큰과 앱키/시크릿을 사용한다.
+        해시키 발급 API는 EGW00318로 폐기되어 호출하지 않는다.
 
         ACNT_PRDT_CD는 acc_no_postfix 그대로 (ISA='01'/PPA='22'/IRP='29').
         IRP에서는 잔고/매수가능조회와 일관되게 `ACCA_DVSN_CD='00'`을 추가
@@ -941,15 +900,16 @@ class KISClient():
             "ORD_DVSN": ord_dvsn,
             "ORD_QTY": str(ord_qty),
             "ORD_UNPR": unpr,
+            "EXCG_ID_DVSN_CD": "KRX",
+            "SLL_TYPE": "01" if transaction_type == "sell" else "",
+            "CNDT_PRIC": "",
         }
         if self._is_pension():
             # IRP 매수가능조회와 일관되게 ACCA_DVSN_CD='00' 추가 (보수적)
             data["ACCA_DVSN_CD"] = "00"
-        # 주문 API는 request body 위변조 방지를 위해 해시키 서명이 필수
-        hashkey = self.issue_hashkey(data)
         # rt_cd != '0'이어도 raise하지 않는다 — executor가 is_success=False로 기록해야
         # 부분 실패가 영속 저장소·Slack에 가시화된다 (ARCH-008과 일관).
         return self._post_json(
             "uapi/domestic-stock/v1/trading/order-cash", tr_id, data,
-            validate_rt_cd=False, custtype="P", hashkey=hashkey,
+            validate_rt_cd=False, custtype="P",
         )
