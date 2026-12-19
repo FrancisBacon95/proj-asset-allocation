@@ -60,11 +60,13 @@ class KISAPIError(RuntimeError):
         status_code: Optional[int] = None,
         kis_rt_cd: Optional[str] = None,
         kis_msg: Optional[str] = None,
+        kis_msg_cd: Optional[str] = None,
     ) -> None:
         self.path = path
         self.tr_id = tr_id
         self.status_code = status_code
         self.kis_rt_cd = kis_rt_cd
+        self.kis_msg_cd = kis_msg_cd
         self.kis_msg = kis_msg
         ctx_parts = []
         if path:
@@ -75,6 +77,8 @@ class KISAPIError(RuntimeError):
             ctx_parts.append(f"http={status_code}")
         if kis_rt_cd is not None:
             ctx_parts.append(f"rt_cd={kis_rt_cd}")
+        if kis_msg_cd is not None:
+            ctx_parts.append(f"msg_cd={kis_msg_cd}")
         if kis_msg:
             ctx_parts.append(f"msg={kis_msg}")
         ctx = f" [{', '.join(ctx_parts)}]" if ctx_parts else ""
@@ -210,8 +214,8 @@ class KISClient():
         try:
             resp.raise_for_status()
         except requests.HTTPError as e:
-            raise KISAPIError(
-                "KIS 토큰 발급 HTTP 비정상 응답", path=path, status_code=resp.status_code,
+            raise self._http_error(
+                resp, "KIS 토큰 발급 HTTP 비정상 응답", path=path,
             ) from e
         resp_data = self._parse_json(resp, path=path)
         if 'access_token' not in resp_data:
@@ -275,8 +279,8 @@ class KISClient():
         try:
             resp.raise_for_status()
         except requests.HTTPError as e:
-            raise KISAPIError(
-                "KIS 해시키 발급 HTTP 비정상 응답", path=path, status_code=resp.status_code,
+            raise self._http_error(
+                resp, "KIS 해시키 발급 HTTP 비정상 응답", path=path,
             ) from e
         payload = self._parse_json(resp, path=path)
         if 'HASH' not in payload:
@@ -322,8 +326,8 @@ class KISClient():
         try:
             resp.raise_for_status()
         except requests.HTTPError as e:
-            raise KISAPIError(
-                "KIS HTTP 비정상 응답", path=path, tr_id=tr_id, status_code=resp.status_code,
+            raise self._http_error(
+                resp, "KIS HTTP 비정상 응답", path=path, tr_id=tr_id,
             ) from e
         return resp
 
@@ -344,10 +348,49 @@ class KISClient():
         try:
             resp.raise_for_status()
         except requests.HTTPError as e:
-            raise KISAPIError(
-                "KIS HTTP 비정상 응답", path=path, tr_id=tr_id, status_code=resp.status_code,
+            raise self._http_error(
+                resp, "KIS HTTP 비정상 응답", path=path, tr_id=tr_id,
             ) from e
         return resp
+
+    def _http_error(
+        self, resp: requests.Response, message: str, *, path: str,
+        tr_id: Optional[str] = None,
+    ) -> KISAPIError:
+        """HTTP 오류의 진단 필드만 보존한다. 원문 본문·헤더는 기록하지 않는다."""
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+
+        def diagnostic(key: str) -> Optional[str]:
+            value = payload.get(key)
+            if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+                return None
+            text = str(value)
+            # 서버 메시지가 요청 인증 정보나 계좌번호를 되돌려 주어도 노출하지 않는다.
+            auth = getattr(self, 'auth_config', None)
+            secrets = [
+                getattr(auth, 'app_key', None), getattr(auth, 'app_secret', None),
+                getattr(self, 'access_token', None), getattr(self, 'acc_no', None),
+                getattr(self, 'acc_no_prefix', None),
+            ]
+            token = getattr(self, 'access_token', None)
+            if isinstance(token, str) and token.startswith('Bearer '):
+                secrets.append(token[7:])
+            for secret in sorted(
+                (v for v in secrets if isinstance(v, str) and v), key=len, reverse=True,
+            ):
+                text = text.replace(secret, '[REDACTED]')
+            return ' '.join(text.split())[:500]
+
+        return KISAPIError(
+            message, path=path, tr_id=tr_id, status_code=resp.status_code,
+            kis_rt_cd=diagnostic('rt_cd'), kis_msg_cd=diagnostic('msg_cd'),
+            kis_msg=diagnostic('msg1'),
+        )
 
     @staticmethod
     def _parse_json(resp: requests.Response, *, path: str, tr_id: Optional[str] = None) -> dict:

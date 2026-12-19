@@ -236,10 +236,59 @@ def test_create_order_returns_dict_on_failure():
     print('✅ 4-1 create_domestic_order: rt_cd=1여도 raise 안 함 (executor 호환)')
 
 
+def test_http_errors_preserve_kis_diagnostics():
+    """실제 EGW00318 응답을 모든 HTTP 오류 경로에서 보존한다."""
+    c = _make_client()
+    payload = {'rt_cd': '1', 'msg_cd': 'EGW00318',
+               'msg1': 'Hashkey는 더이상 사용하지 않습니다. 해당 값 없이 주문 처리가능합니다.'}
+    calls = [
+        ('get', lambda: c._get('uapi/x', 'TR_ID', {})),
+        ('post', lambda: c._post('uapi/x', 'TR_ID', {})),
+        ('post', lambda: c.issue_hashkey({})),
+        ('post', c.issue_access_token),
+    ]
+    for method, call in calls:
+        with patch(f'src.kis.client.requests.{method}', return_value=_ok_response(payload, 500)):
+            try:
+                call()
+            except KISAPIError as error:
+                assert error.status_code == 500
+                assert error.kis_rt_cd == '1'
+                assert error.kis_msg_cd == 'EGW00318'
+                assert error.kis_msg == payload['msg1']
+                assert 'msg_cd=EGW00318' in str(error)
+                assert payload['msg1'] in str(error)
+                assert isinstance(error.__cause__, requests.HTTPError)
+            else:
+                raise AssertionError('KISAPIError가 발생하지 않음')
+
+
+def test_http_error_handles_invalid_body_and_redacts_secrets():
+    c = _make_client()
+    for payload in ([], None, 'unexpected', {'msg1': {'nested': 'SECRET'}}):
+        error = c._http_error(_ok_response(payload, 502), 'HTTP 실패', path='uapi/x')
+        assert error.status_code == 502
+        assert error.kis_msg is None
+    resp = _ok_response({}, 502)
+    resp.json.side_effect = ValueError('HTML response with SECRET')
+    assert c._http_error(resp, 'HTTP 실패', path='uapi/x').status_code == 502
+    resp = _ok_response({
+        'msg1': 'KEY SECRET Bearer dummy 00000000-01 00000000\n' + 'x' * 600,
+        'msg_cd': 'SECRET', 'rt_cd': '1', 'access_token': 'do-not-log',
+    }, 500)
+    error = c._http_error(resp, 'HTTP 실패', path='uapi/x')
+    for secret in ('KEY', 'SECRET', 'dummy', '00000000', 'do-not-log'):
+        assert secret not in str(error)
+    assert len(error.kis_msg) <= 500
+    assert '\n' not in error.kis_msg
+
+
 # ---------------------------------------------------------------------------- #
 # Runner                                                                       #
 # ---------------------------------------------------------------------------- #
 if __name__ == '__main__':
+    test_http_errors_preserve_kis_diagnostics()
+    test_http_error_handles_invalid_body_and_redacts_secrets()
     test_get_passes_default_timeout()
     test_post_passes_default_timeout()
     test_get_wraps_request_exception()
