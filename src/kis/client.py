@@ -18,6 +18,7 @@
   통일. `_require_int / _optional_int`로 silent failure 방지.
 """
 import os
+import time
 import requests
 import json
 from typing import Optional
@@ -274,6 +275,31 @@ class KISClient():
     # 응답 본문 파싱·rt_cd 검증은 _get_json/_post_json 또는 호출부에서 수행.
 
     def _get(self, path: str, tr_id: str, params: dict, **extra) -> requests.Response:
+        """초당 거래 제한 응답에 한해 GET을 최대 3회 재시도한다."""
+        for attempt in range(4):
+            try:
+                resp = self._get_once(path, tr_id, params, **extra)
+            except KISAPIError as error:
+                if error.kis_msg_cd != 'EGW00215' or attempt == 3:
+                    raise
+            else:
+                # KIS는 HTTP 200에서도 업무 오류를 반환할 수 있다.
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    return resp
+                if not isinstance(payload, dict) or payload.get('msg_cd') != 'EGW00215':
+                    return resp
+                if attempt == 3:
+                    raise self._http_error(
+                        resp, 'KIS 조회 재시도 한도 초과', path=path, tr_id=tr_id,
+                    )
+            delay = 2 ** attempt
+            logger.warning('KIS GET 거래 제한: tr_id=%s, retry=%s/3, delay=%ss',
+                           tr_id, attempt + 1, delay)
+            time.sleep(delay)
+
+    def _get_once(self, path: str, tr_id: str, params: dict, **extra) -> requests.Response:
         """공통 GET 요청 헬퍼. timeout + raise_for_status 적용, 실패 시 KISAPIError."""
         url = f"{self.base_url}/{path}"
         try:
