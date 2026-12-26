@@ -18,7 +18,7 @@ import time
 from typing import Optional
 import pandas as pd
 
-from src.kis.client import KISClient
+from src.kis.client import KISClient, KISAPIError
 from src.logger import get_logger, log_method_call
 from src.policy import DEFAULT_EXECUTION_POLICY, ExecutionPolicy
 
@@ -45,7 +45,7 @@ class OrderExecutor:
         self.policy = policy or DEFAULT_EXECUTION_POLICY
 
     @log_method_call
-    def run_rebalancing(self, plan_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    def run_rebalancing(self, plan_df: pd.DataFrame) -> tuple[pd.DataFrame, Optional[int]]:
         """리밸런싱 플랜에 따라 매도 → 매수 순서로 주문을 실행한다.
 
         매도를 먼저 실행해 예수금을 확보한 뒤 매수를 진행한다.
@@ -83,7 +83,11 @@ class OrderExecutor:
             # 우리 추적 잔여 ≤ KIS 실제 잔여 → 미수 위험 0.
             remaining_cash -= order_result['filled_quantity'] * order_result['calc_price']
             result.append(order_result)
-        cash_after_buy = self.kis_client.fetch_domestic_cash_balance()
+        try:
+            cash_after_buy = self.kis_client.fetch_domestic_cash_balance()
+        except KISAPIError:
+            logger.warning('최종 예수금 조회 실패. 주문 결과는 보존합니다.')
+            cash_after_buy = None
         logger.info('buy 완료 후 예수금: %s', cash_after_buy)
 
         # ARCH-004: requested_quantity / filled_quantity 분리.

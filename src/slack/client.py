@@ -143,7 +143,7 @@ def format_rebalancing_summary(
     stocks_before_value = float(df['current_value'].sum())
     stocks_after_value = float(df['_after_value'].sum())
     before_total = stocks_before_value + cash_before
-    after_total = stocks_after_value + float(remaining_cash)
+    after_total = stocks_after_value + float(remaining_cash or 0)
 
     # 표시용 비중 — planner의 current_pct는 보존 (덮어쓰지 않음)
     df['_before_pct'] = (df['current_value'] / before_total * 100) if before_total > 0 else 0.0
@@ -153,7 +153,8 @@ def format_rebalancing_summary(
     lines = [
         f'*[{account_type}] 리밸런싱 완료* · {dt_str}',
         f'전 총자산: *{before_total:,.0f}원* (현금 {cash_before:,.0f})',
-        f'후 총자산: *{after_total:,.0f}원* (현금 {remaining_cash:,.0f})',
+        (f'후 총자산: *{after_total:,.0f}원* (현금 {remaining_cash:,.0f})'
+         if remaining_cash is not None else '후 총자산·현금: 조회 실패 (주문 결과 보존)'),
     ]
     if trade_log_url:
         lines.append(f'<{trade_log_url}|trade_log 보기 →>')
@@ -175,7 +176,8 @@ def format_rebalancing_summary(
         lines.append(
             f'• *{nm}* ({ticker})\n'
             f'  목표 {tgt_pct:.1f}%\n'
-            f'  전 {bef_pct:.1f}% ({_fmt_diff(bef_diff)}) → 후 {aft_pct:.1f}% ({_fmt_diff(aft_diff)})'
+            + (f'  전 {bef_pct:.1f}% ({_fmt_diff(bef_diff)}) → 후 {aft_pct:.1f}% ({_fmt_diff(aft_diff)})'
+             if remaining_cash is not None else f'  전 {bef_pct:.1f}% → 후 비중 조회 불가')
         )
 
     return '\n'.join(lines)

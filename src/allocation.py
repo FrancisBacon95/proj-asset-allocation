@@ -63,7 +63,7 @@ class StaticAllocator:
         return self.planner.kis_client.is_trading_day(date)
 
     @log_method_call
-    def run(self) -> tuple[pd.DataFrame, int]:
+    def run(self) -> tuple[pd.DataFrame, Optional[int]]:
         """리밸런싱 전체 플로우를 실행하고 (플랜+결과 DataFrame, 잔여 예수금) 튜플을 반환한다.
 
         IRP(개인형 퇴직연금, postfix='29') 계좌는 KIS API로 자동 매매 불가 — 사용자가
