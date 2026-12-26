@@ -685,13 +685,14 @@ class KISClient():
         # columns 인자로 스키마를 명시 — 보유종목이 0개여도 컬럼 셀렉션 안전.
         # 또한 PPA output1에는 'prpr'(현재가)이 없어 누락되는데, columns 인자로 NaN 컬럼이 생성되고
         # 아래 fillna(0)으로 정리한다. planner는 fetch_price()로 ticker별 현재가를 다시 채우므로 0이어도 무해.
+        balance = self.fetch_domestic_stock_balance()
         raw_domestic_stock = pd.DataFrame(
-            self.fetch_domestic_stock_balance()['output1'],
+            balance['output1'],
             columns=['pdno', 'prdt_name', 'hldg_qty', 'prpr', 'evlu_amt'],
         )
         # PPA에서 누락 가능한 prpr만 0으로 채움. 다른 컬럼은 PPA에도 존재(researcher 보고).
         raw_domestic_stock['prpr'] = raw_domestic_stock['prpr'].fillna(0)
-        raw_domestic_cash = self.fetch_domestic_cash_balance()
+        raw_domestic_cash = _require_int(balance['output2'][0], 'prvs_rcdl_excc_amt')
 
         # 현금을 주식 잔고와 같은 스키마의 단일 행으로 만든다
         domestic_cash = pd.DataFrame([{

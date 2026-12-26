@@ -54,9 +54,6 @@ class OrderExecutor:
         sells = plan_df[plan_df['required_transaction'] == 'sell']
         buys = plan_df[plan_df['required_transaction'] == 'buy']
 
-        cash_before_sell = self.kis_client.fetch_domestic_cash_balance()
-        logger.info('sell 시작 전 예수금: %s', cash_before_sell)
-
         result = []
         for i in sells.index:
             result.append(self._execute_order(sells.loc[i].to_dict(), i))
@@ -67,15 +64,12 @@ class OrderExecutor:
             logger.info('sell 완료. %s초 대기 후 buy 시작.', wait_seconds)
             time.sleep(wait_seconds)
 
-        cash_before_buy = self.kis_client.fetch_domestic_cash_balance()
-        logger.info('buy 시작 전 예수금: %s', cash_before_buy)
-
         # 매수 가능 현금은 prvs_rcdl_excc_amt(D+2 예수금)를 기준으로 추적한다.
         # 이전·금일 매도의 미정산 대금이 모두 반영되어 자본 효율이 가장 높다. (docs/kis_cash_guide.md)
         if not buys.empty:
             remaining_cash = self.kis_client.fetch_buy_orderable_cash()
         else:
-            remaining_cash = cash_before_buy
+            remaining_cash = 0  # 매수가 없으면 주문 수량 계산에 현금을 사용하지 않는다.
         for i in buys.index:
             order_result = self._execute_order(buys.loc[i].to_dict(), i, available_cash=remaining_cash)
             # ARCH-008: 체결 성공한 수량(filled_quantity)만 차감 → 실패·skip 주문은 잔여 보존.
