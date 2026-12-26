@@ -299,10 +299,18 @@ class KISClient():
                            tr_id, attempt + 1, delay)
             time.sleep(delay)
 
+    def _wait_for_request_slot(self) -> None:
+        """단일 클라이언트의 연속 호출 시작 간격을 보수적으로 1초 확보한다."""
+        previous = getattr(self, '_last_request_at', None)
+        if previous is not None:
+            time.sleep(max(0.0, 1.0 - (time.monotonic() - previous)))
+        self._last_request_at = time.monotonic()
+
     def _get_once(self, path: str, tr_id: str, params: dict, **extra) -> requests.Response:
         """공통 GET 요청 헬퍼. timeout + raise_for_status 적용, 실패 시 KISAPIError."""
         url = f"{self.base_url}/{path}"
         try:
+            self._wait_for_request_slot()
             resp = requests.get(
                 url,
                 headers=self._headers(tr_id, **extra),
@@ -325,6 +333,7 @@ class KISClient():
         """공통 POST 요청 헬퍼. timeout + raise_for_status 적용, 실패 시 KISAPIError."""
         url = f"{self.base_url}/{path}"
         try:
+            self._wait_for_request_slot()
             resp = requests.post(
                 url,
                 headers=self._headers(tr_id, **extra),
